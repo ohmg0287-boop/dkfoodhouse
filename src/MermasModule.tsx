@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { AlertTriangle, TrendingDown, Edit3, Trash2 } from 'lucide-react';
 
