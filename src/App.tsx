@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { ShoppingCart, LayoutDashboard, DollarSign, Users, Package, Trash2, Printer, LogOut, Edit3, TrendingDown, TrendingUp, PlusCircle, Save, FileText, Search, XCircle, Lock, Unlock, Calendar, Eye, Bike, Coins, CreditCard, Layers, Plus, Minus } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, DollarSign, Users, Package, Trash2, Printer, LogOut, Edit3, TrendingDown, TrendingUp, PlusCircle, Save, FileText, Search, XCircle, Lock, Unlock, Calendar, Eye, Bike, Coins, CreditCard, Layers, Plus, Minus, Clock, AlertTriangle, ClipboardList } from 'lucide-react';
+import MermasModule from './MermasModule';
+import NominaModule, { ClockModal } from './NominaModule';
 
 // --- CONEXIÓN ---
 const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
@@ -11,6 +13,8 @@ export default function DondeManoloApp() {
   const [loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [showVersionAlert, setShowVersionAlert] = useState(true);
+  const [showClockModal, setShowClockModal] = useState(false);
+  const [nominaInitialTab, setNominaInitialTab] = useState('asistencia');
 
   // --- ESTADO DE SESIÓN ---
   const [currentSession, setCurrentSession] = useState(null); 
@@ -212,6 +216,7 @@ export default function DondeManoloApp() {
       
       const o = await supabase.from('orders').select('*, order_items(*)').eq('session_id', session.id);
       const e = await supabase.from('expenses').select('*').eq('session_id', session.id);
+      const w = await supabase.from('inventory_waste').select('*').eq('session_id', String(session.id)).order('created_at', { ascending: false });
       let p = await supabase.from('payments').select('*, orders(info, order_items(*))').eq('session_id', session.id);
       if (p.error) {
           p = await supabase.from('payments').select('*, orders(info)').eq('session_id', session.id);
@@ -219,6 +224,7 @@ export default function DondeManoloApp() {
       
       const sessionOrders = o.data || [];
       const sessionExpenses = e.data || [];
+      const sessionWaste = w.error ? [] : (w.data || []);
       const allPayments = p.data || [];
 
       const missingOrderIds = [...new Set(
@@ -274,6 +280,7 @@ export default function DondeManoloApp() {
           net: dineroCobrado - expensesTotal,
           breakdown, cashInUsd, cashInBs, productCount, inventoryUsage, 
           sessionExpenses,
+          sessionWaste,
           allPayments: allPayments.map(pay => {
               const matchedOrder = sessionOrders.find(ord => ord.id === pay.order_id);
               const itemsDetalle = pay.orders?.order_items?.length > 0
@@ -289,6 +296,7 @@ export default function DondeManoloApp() {
           })
       };
 
+      setLastOrderTicket(null);
       setClosingData(report);
       setLoading(false);
       setTimeout(() => window.print(), 500);
@@ -310,6 +318,7 @@ export default function DondeManoloApp() {
       const { data: allOrders } = await supabase.from('orders').select('*, order_items(*)').in('session_id', sessionIds);
       const { data: allExpenses } = await supabase.from('expenses').select('*').in('session_id', sessionIds);
       const { data: allPayments } = await supabase.from('payments').select('*').in('session_id', sessionIds);
+      const wasteQuery = await supabase.from('inventory_waste').select('*').gte('created_at', start).lte('created_at', endIso).order('created_at', { ascending: false });
 
       const dineroCobrado = (allPayments || []).reduce((sum, p) => sum + p.amount_usd, 0);
       const totalExpenses = (allExpenses || []).reduce((sum, e) => sum + e.amount, 0);
@@ -333,7 +342,21 @@ export default function DondeManoloApp() {
           if (ing) inventoryUsage[ing.name] = (inventoryUsage[ing.name] || 0) + qty;
       }
 
-      const report = { isGlobal: true, startDate: globalReportDates.start, endDate: globalReportDates.end, sessionsCount: sessions.length, sales: dineroCobrado, expenses: totalExpenses, net, breakdown, productCount, inventoryUsage, expensesList: allExpenses || [] };
+      const report = {
+          isGlobal: true,
+          startDate: globalReportDates.start,
+          endDate: globalReportDates.end,
+          sessionsCount: sessions.length,
+          sales: dineroCobrado,
+          expenses: totalExpenses,
+          net,
+          breakdown,
+          productCount,
+          inventoryUsage,
+          expensesList: allExpenses || [],
+          wasteList: wasteQuery.error ? [] : (wasteQuery.data || [])
+      };
+      setLastOrderTicket(null);
       setClosingData(report);
       setLoading(false);
       setTimeout(() => window.print(), 500);
@@ -341,8 +364,9 @@ export default function DondeManoloApp() {
 
   const handleCloseSession = async () => {
       if (!confirm("¿CERRAR LA CAJA Y GENERAR REPORTE FINAL?")) return;
-      await generateReportData(currentSession, false); 
-      await supabase.from('cash_sessions').update({ status: 'closed', closed_at: new Date(), closed_by: user.name }).eq('id', currentSession.id);
+      const closedAt = new Date().toISOString();
+      await supabase.from('cash_sessions').update({ status: 'closed', closed_at: closedAt, closed_by: user.name }).eq('id', currentSession.id);
+      await generateReportData({ ...currentSession, status: 'closed', closed_at: closedAt, closed_by: user.name }, false); 
       setCurrentSession(null);
   };
 
@@ -562,6 +586,7 @@ export default function DondeManoloApp() {
   const login = async (pin) => {
     const { data, error } = await supabase.from('staff').select('*').eq('pin', pin).maybeSingle();
     if (error || !data) { alert("PIN Incorrecto"); return; }
+    if (data.is_active === false) { alert("Usuario inactivo."); return; }
     setUser(data);
     if (['owner', 'manager'].includes(data.role)) setView('dashboard');
     else if (data.role === 'caja') setView('caja'); else if (data.role === 'mesero') setView('pedidos'); else if (data.role === 'cocina') setView('cocina');
@@ -639,14 +664,18 @@ export default function DondeManoloApp() {
   const cartTotalItems = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
   
   if (!user) return (
-    <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center text-white">
+    <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center text-white px-4">
       <h1 className="text-4xl font-bold mb-8 text-yellow-500">DK FOOD HOUSE</h1>
-      <div className="grid grid-cols-2 gap-6 w-full max-w-md px-4">
+      <div className="grid grid-cols-2 gap-6 w-full max-w-md">
         {['DUEÑO', 'GERENCIA', 'CAJA', 'MESERO'].map((role, idx) => (
           <button key={role} onClick={() => { const p = prompt(`PIN ${role}:`); if(p) login(p); }} className={`p-6 rounded-xl text-lg font-bold shadow-lg transform hover:scale-105 transition ${idx===0?'bg-yellow-600':idx===1?'bg-blue-600':idx===2?'bg-green-600':'bg-purple-600'}`}> {role}</button>
         ))}
-        <button onClick={() => { const p = prompt("PIN Cocina:"); if(p) login(p); }} className="col-span-2 p-4 bg-gray-700 rounded-xl font-bold border border-gray-500">COCINA</button>
+        <button onClick={() => { const p = prompt("PIN Cocina:"); if(p) login(p); }} className="col-span-2 p-4 bg-gray-700 rounded-xl font-bold border border-gray-500 hover:bg-gray-600 transition">COCINA</button>
+        <button onClick={() => setShowClockModal(true)} className="col-span-2 p-4 bg-gray-800 hover:bg-gray-700 rounded-xl font-bold border-2 border-yellow-500 text-yellow-400 flex items-center justify-center gap-2 transition">
+          <Clock size={22} /> MARCAR ENTRADA / SALIDA
+        </button>
       </div>
+      {showClockModal && <ClockModal supabase={supabase} onClose={() => setShowClockModal(false)} />}
     </div>
   );
 
@@ -654,8 +683,8 @@ export default function DondeManoloApp() {
     <div className="min-h-screen pb-20 bg-gray-100 font-sans">
       {/* ALERTA DE VERSION */}
       {showVersionAlert && (
-        <div className="fixed top-0 left-0 w-full bg-green-500 text-white text-center p-2 font-bold z-[9999]">
-          VERSIÓN ACTUALIZADA V5 - COMBOS + BUSCADOR DE MENÚ + COMANDAS CON CANTIDADES
+        <div className="fixed top-0 left-0 w-full bg-green-500 text-white text-center p-2 font-bold z-[9999] no-print">
+          VERSIÓN ACTUALIZADA V6 - NÓMINA, RELOJ DE ASISTENCIA Y CONTROL DE MERMAS
         </div>
       )}
 
@@ -666,18 +695,21 @@ export default function DondeManoloApp() {
                 {currentSession ? <span className="text-green-400 flex items-center gap-1"><Unlock size={10}/> ABIERTO #{currentSession.id}</span> : <span className="text-red-500 flex items-center gap-1"><Lock size={10}/> CERRADO</span>}
             </div>
         </div>
-        <div className="flex gap-2">
-            {['owner', 'manager'].includes(user.role) && <button onClick={() => setView('dashboard')} className={`p-2 rounded ${view==='dashboard'?'bg-yellow-600':'bg-gray-700'}`}><LayoutDashboard size={20}/></button>}
-            {user.role === 'owner' && <button onClick={() => setView('inventario')} className={`p-2 rounded ${view==='inventario'?'bg-yellow-600':'bg-gray-700'}`}><Package size={20}/></button>}
-            {['owner', 'manager'].includes(user.role) && <button onClick={() => setView('reportes')} className={`p-2 rounded ${view==='reportes'?'bg-yellow-600':'bg-gray-700'}`}><TrendingUp size={20}/></button>}
-            <button onClick={() => setView('caja')} className={`p-2 rounded flex items-center gap-2 ${view==='caja'?'bg-yellow-600':'bg-gray-700'}`}><DollarSign size={20}/></button>
-            {user.role !== 'cocina' && <button onClick={() => setView('pedidos')} className={`p-2 rounded ${view==='pedidos'?'bg-yellow-600':'bg-gray-700'}`}><ShoppingCart size={20}/></button>}
-            <button onClick={() => window.location.reload()} className="p-2 bg-red-600 rounded"><LogOut size={20}/></button>
+        <div className="flex gap-2 flex-wrap justify-end">
+            {['owner', 'manager'].includes(user.role) && <button title="Dashboard" onClick={() => setView('dashboard')} className={`p-2 rounded ${view==='dashboard'?'bg-yellow-600':'bg-gray-700'}`}><LayoutDashboard size={20}/></button>}
+            {user.role === 'owner' && <button title="Inventario" onClick={() => setView('inventario')} className={`p-2 rounded ${view==='inventario'?'bg-yellow-600':'bg-gray-700'}`}><Package size={20}/></button>}
+            {['manager', 'cocina'].includes(user.role) && <button title="Mermas" onClick={() => setView('mermas')} className={`p-2 rounded ${view==='mermas'?'bg-yellow-600':'bg-gray-700'}`}><AlertTriangle size={20}/></button>}
+            {['owner', 'manager'].includes(user.role) && <button title="Nómina y Personal" onClick={() => { setNominaInitialTab('asistencia'); setView('nomina'); }} className={`p-2 rounded ${view==='nomina'?'bg-yellow-600':'bg-gray-700'}`}><Users size={20}/></button>}
+            {['owner', 'manager'].includes(user.role) && <button title="Reportes" onClick={() => setView('reportes')} className={`p-2 rounded ${view==='reportes'?'bg-yellow-600':'bg-gray-700'}`}><TrendingUp size={20}/></button>}
+            {user.role === 'cocina' && <button title="Cocina" onClick={() => setView('cocina')} className={`p-2 rounded ${view==='cocina'?'bg-yellow-600':'bg-gray-700'}`}><ClipboardList size={20}/></button>}
+            <button title="Caja" onClick={() => setView('caja')} className={`p-2 rounded flex items-center gap-2 ${view==='caja'?'bg-yellow-600':'bg-gray-700'}`}><DollarSign size={20}/></button>
+            {user.role !== 'cocina' && <button title="Pedidos" onClick={() => setView('pedidos')} className={`p-2 rounded ${view==='pedidos'?'bg-yellow-600':'bg-gray-700'}`}><ShoppingCart size={20}/></button>}
+            <button title="Salir" onClick={() => window.location.reload()} className="p-2 bg-red-600 rounded"><LogOut size={20}/></button>
         </div>
       </nav>
 
       {view === 'dashboard' && (
-          <div className="max-w-7xl mx-auto p-4 space-y-6">
+          <div className="max-w-7xl mx-auto p-4 space-y-6 no-print">
               <div className="bg-white p-6 rounded-lg shadow-md border-l-4 border-purple-500 flex justify-between items-center">
                   <div>
                       <h3 className="font-bold text-lg">Control de Turno</h3>
@@ -769,12 +801,18 @@ export default function DondeManoloApp() {
                   <div className="bg-white p-6 rounded-lg shadow-md mt-6">
                       <div className="flex justify-between items-center mb-4">
                           <h3 className="font-bold text-lg flex items-center gap-2"><Users/> Personal</h3>
-                          <button onClick={() => handleStaff('add', { name: prompt("Nombre:"), role: prompt("Rol:") })} className="bg-green-600 text-white px-3 py-1 rounded flex items-center gap-1 text-sm"><PlusCircle size={16}/> Nuevo</button>
+                          <div className="flex gap-2">
+                              <button onClick={() => { setNominaInitialTab('config'); setView('nomina'); }} className="bg-blue-100 text-blue-700 px-3 py-1 rounded text-sm font-bold hover:bg-blue-200">Ir a Nómina</button>
+                              <button onClick={() => handleStaff('add', { name: prompt("Nombre:"), role: prompt("Rol:") })} className="bg-green-600 text-white px-3 py-1 rounded flex items-center gap-1 text-sm"><PlusCircle size={16}/> Nuevo</button>
+                          </div>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                           {staffList.map(s => (
                               <div key={s.id} className="border p-3 rounded flex justify-between items-center bg-gray-50">
-                                  <div><div className="font-bold">{s.name}</div><div className="text-xs text-gray-500 uppercase">{s.role}</div></div>
+                                  <div>
+                                      <div className={`font-bold ${s.is_active === false ? 'line-through text-gray-400' : ''}`}>{s.name}</div>
+                                      <div className="text-xs text-gray-500 uppercase">{s.role}</div>
+                                  </div>
                                   <div className="flex gap-2">
                                       <button onClick={() => handleStaff('updatePin', s)} className="text-blue-500 hover:bg-blue-100 p-1 rounded font-bold text-xs">PIN</button>
                                       <button onClick={() => handleStaff('delete', s)} className="text-red-500 hover:bg-red-100 p-1 rounded"><Trash2 size={16}/></button>
@@ -787,15 +825,40 @@ export default function DondeManoloApp() {
           </div>
       )}
 
+      {view === 'mermas' && ['owner', 'manager', 'cocina'].includes(user.role) && (
+          <div className="max-w-7xl mx-auto p-4 bg-white rounded shadow-lg mt-4 no-print">
+              <h2 className="text-2xl font-bold mb-4 flex items-center gap-2 text-red-700"><AlertTriangle/> Control de Mermas</h2>
+              <MermasModule
+                  supabase={supabase}
+                  user={user}
+                  ingredients={ingredients}
+                  currentSession={currentSession}
+                  onDataChange={loadData}
+              />
+          </div>
+      )}
+
+      {view === 'nomina' && ['owner', 'manager'].includes(user.role) && (
+          <NominaModule
+              supabase={supabase}
+              user={user}
+              tasa={tasa}
+              currentSession={currentSession}
+              initialSubView={nominaInitialTab}
+              onStaffChange={loadData}
+          />
+      )}
+
       {view === 'inventario' && (
-            <div className="max-w-7xl mx-auto p-4 bg-white rounded shadow-lg">
+            <div className="max-w-7xl mx-auto p-4 bg-white rounded shadow-lg no-print">
                 <div className="flex flex-wrap justify-between items-center mb-6 gap-3 no-print">
                     <h2 className="text-2xl font-bold">Inventario</h2>
-                    <div className="flex gap-4">
+                    <div className="flex flex-wrap gap-4">
                         <button onClick={() => setInvSubView('platos')} className={`font-bold ${invSubView==='platos'?'text-yellow-600 border-b-2 border-yellow-600':''}`}>PLATOS</button>
                         <button onClick={() => setInvSubView('combos')} className={`font-bold flex items-center gap-1 ${invSubView==='combos'?'text-yellow-600 border-b-2 border-yellow-600':''}`}><Layers size={16}/> COMBOS</button>
                         <button onClick={() => setInvSubView('insumos')} className={`font-bold ${invSubView==='insumos'?'text-yellow-600 border-b-2 border-yellow-600':''}`}>INSUMOS</button>
                         <button onClick={() => setInvSubView('recetas')} className={`font-bold ${invSubView==='recetas'?'text-yellow-600 border-b-2 border-yellow-600':''}`}>RECETAS</button>
+                        <button onClick={() => setInvSubView('mermas')} className={`font-bold flex items-center gap-1 ${invSubView==='mermas'?'text-red-600 border-b-2 border-red-600':'text-red-500'}`}><AlertTriangle size={16}/> MERMAS</button>
                     </div>
                 </div>
 
@@ -947,11 +1010,21 @@ export default function DondeManoloApp() {
                         <div className="md:col-span-2">{selectedProductRecipe ? (<><h3 className="font-bold mb-4 text-xl border-b pb-2">Receta: <span className="text-blue-600">{selectedProductRecipe}</span></h3><div className="bg-gray-50 p-3 rounded mb-4 flex gap-2 shadow-sm"><select className="flex-1 border p-2 rounded bg-white" value={newRecipeEntry.ingredientId} onChange={e => setNewRecipeEntry({...newRecipeEntry, ingredientId: e.target.value})}><option value="">Seleccione insumo...</option>{ingredients.map(i => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}</select><input type="number" placeholder="Cant." className="w-24 border p-2 rounded" value={newRecipeEntry.quantity} onChange={e => setNewRecipeEntry({...newRecipeEntry, quantity: e.target.value})} /><button onClick={handleAddIngredientToRecipe} className="bg-blue-600 text-white p-2 rounded font-bold"><PlusCircle/></button></div><table className="w-full text-md border"><tbody>{(recipes[selectedProductRecipe] || []).map(rItem => { const ing = ingredients.find(i => i.id === rItem.ingredientId); return (<tr key={rItem.id} className="border-b hover:bg-gray-50"><td className="p-3 font-bold">{ing?.name}</td><td className="p-3">{rItem.quantity} <span className="text-gray-500 text-sm">{ing?.unit}</span></td><td className="p-3 text-right"><button onClick={() => handleRemoveRecipeItem(rItem.id)} className="text-red-500 hover:bg-red-50 p-2 rounded"><Trash2 size={16}/></button></td></tr>) })}</tbody></table></>) : <div className="text-gray-400 italic text-center mt-10">Selecciona un plato de la lista izquierda para editar su receta</div>}</div>
                     </div>
                 )}
+
+                {invSubView === 'mermas' && (
+                    <MermasModule
+                        supabase={supabase}
+                        user={user}
+                        ingredients={ingredients}
+                        currentSession={currentSession}
+                        onDataChange={loadData}
+                    />
+                )}
             </div>
         )}
 
       {view === 'pedidos' && (
-          <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 md:grid-cols-3 gap-6 md:h-[82vh]">
+          <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 md:grid-cols-3 gap-6 md:h-[82vh] no-print">
               <div className="md:col-span-2 flex flex-col bg-white p-4 rounded shadow-lg overflow-hidden">
                   <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
                       <h2 className="font-bold text-xl">Menú</h2>
@@ -1056,7 +1129,7 @@ export default function DondeManoloApp() {
       )}
 
       {view === 'cocina' && (
-          <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 no-print">
               {orders.filter(o => o.status === 'pendiente').map(o => (
                   <div key={o.id} className="bg-white rounded-lg shadow-md overflow-hidden border-l-8 border-yellow-500">
                       <div className="bg-yellow-50 p-3 border-b border-yellow-100 flex justify-between items-center"><span className="font-bold text-lg text-gray-800">{o.service_type}</span><span className="text-sm font-bold bg-white px-2 rounded border">{o.info}</span></div>
@@ -1085,7 +1158,7 @@ export default function DondeManoloApp() {
       )}
 
       {view === 'caja' && (
-           <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+           <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6 no-print">
               {!currentSession && (['owner', 'manager'].includes(user.role)) && (
                   <div className="col-span-2 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative text-center"><strong className="font-bold">¡La caja está cerrada!</strong> <button onClick={() => setView('dashboard')} className="mt-2 bg-red-600 text-white px-4 py-2 rounded font-bold">IR AL DASHBOARD</button></div>
               )}
@@ -1179,7 +1252,10 @@ export default function DondeManoloApp() {
                                       
                                       const methodObj = paymentMethods.find(m => m.name === payMethod);
                                       const isBs = methodObj?.currency === 'BS'; 
-                                      const usdEquiv = isBs ? val / tasa : val; 
+                                      if (isBs && (!tasa || parseFloat(tasa) <= 0)) {
+                                          return alert("Configure una tasa BCV válida mayor a 0 en el Dashboard.");
+                                      }
+                                      const usdEquiv = isBs ? val / parseFloat(tasa) : val; 
                                       
                                       setCurrentPayments([...currentPayments, { method: payMethod, amount_usd: usdEquiv, amount_bs: isBs ? val : 0 }]); 
                                       setPayAmount(''); 
@@ -1253,7 +1329,7 @@ export default function DondeManoloApp() {
       )}
 
       {view === 'reportes' && (
-          <div className="max-w-7xl mx-auto p-4 space-y-6">
+          <div className="max-w-7xl mx-auto p-4 space-y-6 no-print">
               {user.role === 'owner' && (
                   <div className="bg-white p-6 rounded-lg shadow-md no-print border-l-4 border-indigo-500">
                       <h3 className="font-bold text-lg mb-4 flex items-center gap-2"><TrendingUp className="text-indigo-600"/> Reporte Global</h3>
@@ -1331,13 +1407,13 @@ export default function DondeManoloApp() {
             
             <div className="border-b-2 border-black pb-4 mb-6 flex justify-between mt-8">
                 <div>
-                    <h1 className="text-3xl font-bold">REPORTE DETALLADO (V3)</h1>
+                    <h1 className="text-3xl font-bold">REPORTE DETALLADO</h1>
                     <p className="text-gray-600">DK FOOD HOUSE - Control de Caja</p>
                     <p className="text-sm font-bold mt-2 bg-yellow-100 inline-block px-2 border border-yellow-300">
                         Tasa de Cambio: {closingData.tasa_calculo} Bs/$
                     </p>
                 </div>
-                <div className="text-right text-sm"><p><strong>Apertura:</strong> {closingData.opened_at}</p><p><strong>Cierre:</strong> {closingData.closed_at}</p><p><strong>ID Sesión:</strong> #{closingData.id}</p></div>
+                <div className="text-right text-sm"><p><strong>Apertura:</strong> {closingData.opened_at}</p><p><strong>Cierre:</strong> {closingData.closed_at}</p><p><strong>Cerrado por:</strong> {closingData.closed_by}</p><p><strong>ID Sesión:</strong> #{closingData.id}</p></div>
             </div>
 
             <div className="mb-6 border rounded p-4 bg-gray-50">
@@ -1392,6 +1468,29 @@ export default function DondeManoloApp() {
                          <div><h4 className="font-bold border-b mb-2">Ranking Productos</h4><table className="w-full text-xs"><thead><tr><th className="text-left">Producto</th><th className="text-right">Cant.</th></tr></thead><tbody>{Object.entries(closingData.productCount).map(([name, qty]) => (<tr key={name} className="border-b"><td>{name}</td><td className="text-right font-bold">{qty}</td></tr>))}</tbody></table></div>
                          <div><h4 className="font-bold border-b mb-2">Consumo Insumos</h4><table className="w-full text-xs"><thead><tr><th className="text-left">Insumo</th><th className="text-right">Aprox</th></tr></thead><tbody>{Object.entries(closingData.inventoryUsage).map(([name, qty]) => (<tr key={name} className="border-b"><td>{name}</td><td className="text-right font-bold">{qty.toFixed(2)}</td></tr>))}</tbody></table></div>
                     </div>
+
+                    {closingData.sessionWaste && closingData.sessionWaste.length > 0 && (
+                        <div className="mb-6">
+                            <h3 className="font-bold text-lg mb-2 border-b text-red-700">MERMAS / INSUMOS DAÑADOS EN TURNO</h3>
+                            <table className="w-full text-xs border">
+                                <thead className="bg-red-100">
+                                    <tr><th className="p-1 text-left">Hora</th><th className="p-1 text-left">Insumo</th><th className="p-1 text-right">Cant.</th><th className="p-1 text-left">Motivo</th><th className="p-1 text-left">Nota</th><th className="p-1 text-left">Reg. Por</th></tr>
+                                </thead>
+                                <tbody>
+                                    {closingData.sessionWaste.map((w, i) => (
+                                        <tr key={i} className="border-b">
+                                            <td className="p-1">{new Date(w.created_at).toLocaleTimeString()}</td>
+                                            <td className="p-1 font-bold">{w.ingredient_name}</td>
+                                            <td className="p-1 text-right text-red-600 font-bold">-{Number(w.quantity).toFixed(2)} {w.unit}</td>
+                                            <td className="p-1">{w.reason}</td>
+                                            <td className="p-1 italic">{w.notes || '-'}</td>
+                                            <td className="p-1">{w.registered_by || '-'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
 
                     <h3 className="font-bold text-lg mb-2 border-b">AUDITORÍA DE MESAS Y COBROS</h3>
                     <table className="w-full text-xs border">
@@ -1474,6 +1573,29 @@ export default function DondeManoloApp() {
                     </table>
                 </div>
             </div>
+
+            {closingData.wasteList && closingData.wasteList.length > 0 && (
+                <div className="mb-6">
+                    <h3 className="font-bold text-lg mb-2 border-b text-red-700">RESUMEN DE MERMAS DEL PERÍODO</h3>
+                    <table className="w-full text-xs border">
+                        <thead className="bg-red-100">
+                            <tr><th className="p-2 text-left">Fecha</th><th className="p-2 text-left">Insumo</th><th className="p-2 text-right">Cantidad</th><th className="p-2 text-left">Motivo</th><th className="p-2 text-right">Costo Est.</th><th className="p-2 text-left">Reg. Por</th></tr>
+                        </thead>
+                        <tbody>
+                            {closingData.wasteList.map(w => (
+                                <tr key={w.id} className="border-b">
+                                    <td className="p-2">{new Date(w.created_at).toLocaleDateString()}</td>
+                                    <td className="p-2 font-bold">{w.ingredient_name}</td>
+                                    <td className="p-2 text-right text-red-600 font-bold">-{Number(w.quantity).toFixed(2)} {w.unit}</td>
+                                    <td className="p-2">{w.reason}</td>
+                                    <td className="p-2 text-right">${Number(w.estimated_cost || 0).toFixed(2)}</td>
+                                    <td className="p-2">{w.registered_by || '-'}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
 
             {closingData.expensesList && closingData.expensesList.length > 0 && (
                 <div className="mb-6 page-break">
